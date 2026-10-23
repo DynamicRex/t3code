@@ -25,6 +25,8 @@ type ClaudeSkillRoot = {
   readonly scope: ClaudeSkillScope;
   readonly prefix?: string;
   readonly synced?: boolean;
+  /** Entries are `<name>.md` command files instead of skill folders. */
+  readonly commandFiles?: boolean;
 };
 
 const FRONTMATTER_PATTERN = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
@@ -519,6 +521,7 @@ const pluginSkillRoots = Effect.fn("pluginSkillRoots")(function* (
     typeof declared === "string" ? [declared] : (declared ?? []),
   );
   for (const directory of declaredDirectories) roots.push({ directory, scope, prefix });
+  roots.push({ directory: path.join(installPath, "commands"), scope, prefix, commandFiles: true });
   return roots;
 });
 
@@ -1137,14 +1140,20 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
     const entries = singleSkill
       ? [path.basename(root.directory)]
       : yield* fileSystem.readDirectoryEntries(root.directory).pipe(
-          Effect.map(directoryCandidateNames),
+          Effect.map((found) =>
+            root.commandFiles ? found.map(({ name }) => name) : directoryCandidateNames(found),
+          ),
           Effect.orElseSucceed((): ReadonlyArray<string> => []),
         );
 
     for (const entry of [...entries].sort()) {
+      if (root.commandFiles && !entry.endsWith(".md")) continue;
+      const entryName = root.commandFiles ? path.basename(entry, ".md") : entry;
       const skillPath = singleSkill
         ? path.join(root.directory, "SKILL.md")
-        : path.join(root.directory, entry, "SKILL.md");
+        : root.commandFiles
+          ? path.join(root.directory, entry)
+          : path.join(root.directory, entry, "SKILL.md");
       const contents = yield* fileSystem
         .readFileString(skillPath)
         .pipe(Effect.orElseSucceed(() => undefined));
@@ -1163,7 +1172,7 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
         continue;
       }
 
-      const directoryName = entry.trim();
+      const directoryName = entryName.trim();
       if (!directoryName) continue;
       let name = directoryName;
       if (!root.prefix) {
@@ -1179,7 +1188,7 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
         const unprefixedName = declaredName?.startsWith(`${root.prefix}:`)
           ? declaredName.slice(root.prefix.length + 1)
           : declaredName;
-        name = `${root.prefix}:${root.synced ? entry : (unprefixedName || entry).replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+        name = `${root.prefix}:${root.synced ? entry : (unprefixedName || entryName).replace(/[^a-zA-Z0-9_-]/g, "-")}`;
         // Advertise only exact native names the shared composer grammar can invoke.
         const [mention] = `$${name}`.matchAll(SKILL_MENTION_PATTERN);
         if (mention?.[2] !== name) continue;
